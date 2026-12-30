@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HostOps — Mini Hosting Control Panel</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+            margin: 0;
+            padding: 32px 16px;
+        }
+        .container { max-width: 960px; margin: 0 auto; }
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 24px;
+        }
+        h1 { margin: 0; font-size: 1.5rem; color: #f8fafc; }
+        .health-pill {
+            background: #1e293b;
+            border: 1px solid #334155;
+            padding: 8px 14px;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            font-family: ui-monospace, monospace;
+        }
+        .health-ok { color: #4ade80; }
+        .health-err { color: #f87171; }
+        .card {
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        form {
+            display: grid;
+            grid-template-columns: 2fr 1.2fr 1fr auto;
+            gap: 10px;
+        }
+        @media (max-width: 700px) {
+            form { grid-template-columns: 1fr; }
+        }
+        input, select, button {
+            padding: 10px 12px;
+            border-radius: 6px;
+            border: 1px solid #475569;
+            background: #0f172a;
+            color: #f1f5f9;
+            font-size: 0.9rem;
+        }
+        button.primary {
+            background: #2563eb;
+            border-color: #2563eb;
+            cursor: pointer;
+            font-weight: 600;
+        }
+        button.primary:hover { background: #1d4ed8; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+        }
+        th, td {
+            text-align: left;
+            padding: 12px 10px;
+            border-bottom: 1px solid #334155;
+        }
+        th { color: #94a3b8; font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+        .badge {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+        .running, .ssl-active { background: #14532d; color: #86efac; }
+        .suspended, .ssl-expired { background: #7f1d1d; color: #fca5a5; }
+        .ssl-pending { background: #713f12; color: #fde047; }
+        .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+        .btn-sm {
+            padding: 5px 9px;
+            font-size: 0.78rem;
+            cursor: pointer;
+            border: 1px solid #475569;
+            background: #0f172a;
+        }
+        .btn-sm:hover { background: #334155; }
+        .btn-del { border-color: #991b1b; color: #fca5a5; }
+        .error { color: #f87171; font-size: 0.85rem; margin-top: 8px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div>
+                <h1>HostOps Control Panel</h1>
+                <div style="color:#94a3b8;font-size:0.88rem;">Nginx Reverse Proxy &rarr; Flask API &rarr; PostgreSQL</div>
+            </div>
+            <div class="health-pill" id="health">Checking backend...</div>
+        </header>
+
+        <div class="card">
+            <h2 style="margin:0 0 12px;font-size:1.05rem;">Provision New Site</h2>
+            <form id="site-form">
+                <input type="text" id="domain" placeholder="e.g. client-site.example.com" required />
+                <select id="plan">
+                    <option value="Managed WordPress">Managed WordPress</option>
+                    <option value="cPanel Linux">cPanel Linux</option>
+                    <option value="VPS Hosting">VPS Hosting</option>
+                </select>
+                <select id="runtime">
+                    <option value="PHP 8.3">PHP 8.3</option>
+                    <option value="Nginx + Static">Nginx + Static</option>
+                    <option value="Python 3.12">Python 3.12</option>
+                </select>
+                <button type="submit" class="primary">Provision</button>
+            </form>
+            <div class="error" id="form-error"></div>
+        </div>
+
+        <div class="card" style="overflow-x:auto;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Domain</th>
+                        <th>Plan</th>
+                        <th>Runtime</th>
+                        <th>SSL/TLS</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="sites-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        async function loadHealth() {
+            const el = document.getElementById("health");
+            try {
+                const res = await fetch("/api/health");
+                const data = await res.json();
+                if (res.ok) {
+                    el.innerHTML = `<span class="health-ok">● API ${data.status}</span> | DB: ${data.database} | Node: ${data.backend_node}`;
+                } else {
+                    el.innerHTML = `<span class="health-err">● DB Error: ${data.error}</span>`;
+                }
+            } catch {
+                el.innerHTML = `<span class="health-err">● API unreachable</span>`;
+            }
+        }
+
+        function sslClass(status) {
+            if (status === "Active") return "ssl-active";
+            if (status === "Expired") return "ssl-expired";
+            return "ssl-pending";
+        }
+
+        async function loadSites() {
+            const tbody = document.getElementById("sites-body");
+            const res = await fetch("/api/sites");
+            const sites = await res.json();
+
+            tbody.innerHTML = sites.map(s => `
+                <tr>
+                    <td style="font-family:ui-monospace,monospace;">${s.domain}</td>
+                    <td>${s.plan}</td>
+                    <td>${s.runtime}</td>
+                    <td><span class="badge ${sslClass(s.ssl_status)}">${s.ssl_status}</span></td>
+                    <td><span class="badge ${s.status}">${s.status}</span></td>
+                    <td>
+                        <div class="actions">
+                            ${s.ssl_status !== "Active"
+                                ? `<button class="btn-sm" onclick="issueSSL(${s.id})">Issue SSL</button>`
+                                : ""}
+                            <button class="btn-sm" onclick="toggleStatus(${s.id}, '${s.status}')">
+                                ${s.status === "running" ? "Suspend" : "Resume"}
+                            </button>
+                            <button class="btn-sm btn-del" onclick="deleteSite(${s.id})">Delete</button>
+                        </div>
+                    </td>
+                </tr>
+            `).join("");
+        }
+
+        async function issueSSL(id) {
+            await fetch(`/api/sites/${id}/ssl`, { method: "PATCH" });
+            loadSites();
+        }
+
+        async function toggleStatus(id, current) {
+            const next = current === "running" ? "suspended" : "running";
+            await fetch(`/api/sites/${id}/status`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status: next })
+            });
+            loadSites();
+        }
+
+        async function deleteSite(id) {
+            await fetch(`/api/sites/${id}`, { method: "DELETE" });
+            loadSites();
+        }
+
+        document.getElementById("site-form").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const errEl = document.getElementById("form-error");
+            errEl.textContent = "";
+
+            const payload = {
+                domain: document.getElementById("domain").value,
+                plan: document.getElementById("plan").value,
+                runtime: document.getElementById("runtime").value
+            };
+
+            const res = await fetch("/api/sites", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+
+            if (!res.ok) {
+                const data = await res.json();
+                errEl.textContent = data.error || "Failed to provision site";
+                return;
+            }
+
+            document.getElementById("domain").value = "";
+            loadSites();
+        });
+
+        loadHealth();
+        loadSites();
+    </script>
+</body>
+</html>
