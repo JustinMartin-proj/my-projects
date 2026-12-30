@@ -23,5 +23,5 @@ DB_USER=${db_user}
 DB_PASS=${db_password}
 EOF
 
-cd "$APP_DIR"
+cd /opt/hostops/website
 docker compose up -d --build
